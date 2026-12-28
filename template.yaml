@@ -1,0 +1,327 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Description: Darkstore orders - reserve stock, queue the order and assign a robot
+
+Parameters:
+  AlarmEmail:
+    Type: String
+    Default: ""
+    Description: Optional email address for alarms. Leave empty for none.
+  WorkerConcurrency:
+    Type: Number
+    Default: 2
+    MinValue: 2
+    Description: Most copies of the robot worker at once. New AWS accounts have a low Lambda limit.
+
+Conditions:
+  HasAlarmEmail: !Not [!Equals [!Ref AlarmEmail, ""]]
+
+Globals:
+  Function:
+    Runtime: python3.13
+    Architectures: [arm64]
+    CodeUri: src/
+    MemorySize: 512
+    Timeout: 10
+    LoggingConfig:
+      LogGroup: !Ref Logs
+
+Resources:
+  # ---------- Data ----------
+  ProductsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions: [{ AttributeName: id, AttributeType: S }]
+      KeySchema: [{ AttributeName: id, KeyType: HASH }]
+
+  OrdersTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions: [{ AttributeName: orderId, AttributeType: S }]
+      KeySchema: [{ AttributeName: orderId, KeyType: HASH }]
+      # Every saved order appears in the stream, which is how it reaches the queue.
+      StreamSpecification:
+        StreamViewType: KEYS_ONLY
+
+  RobotsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions: [{ AttributeName: robotId, AttributeType: S }]
+      KeySchema: [{ AttributeName: robotId, KeyType: HASH }]
+
+  # ---------- Queues ----------
+  OrderQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      # A message being worked on is hidden this long. AWS advises 6 times the Lambda timeout.
+      VisibilityTimeout: 60
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt OrderDeadLetterQueue.Arn
+        maxReceiveCount: 3
+
+  OrderDeadLetterQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      MessageRetentionPeriod: 1209600 # 14 days
+
+  # ---------- API ----------
+  Api:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      # Only callers signed in to this AWS account can use the API, so strangers
+      # cannot spend the credits.
+      Auth:
+        EnableIamAuthorizer: true
+        DefaultAuthorizer: AWS_IAM
+      DefaultRouteSettings:
+        ThrottlingRateLimit: 100
+        ThrottlingBurstLimit: 100
+
+  # ---------- Lambdas ----------
+  PlaceOrder:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: handlers.place_order.handler
+      Environment:
+        Variables:
+          PRODUCTS_TABLE: !Ref ProductsTable
+          ORDERS_TABLE: !Ref OrdersTable
+      Policies:
+        - Version: "2012-10-17"
+          Statement:
+            - Effect: Allow
+              Action: [dynamodb:BatchGetItem, dynamodb:UpdateItem]
+              Resource: !GetAtt ProductsTable.Arn
+            - Effect: Allow
+              Action: [dynamodb:PutItem, dynamodb:GetItem]
+              Resource: !GetAtt OrdersTable.Arn
+      Events:
+        Post:
+          Type: HttpApi
+          Properties: { ApiId: !Ref Api, Method: POST, Path: /orders }
+
+  GetOrder:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: handlers.get_order.handler
+      Environment:
+        Variables:
+          ORDERS_TABLE: !Ref OrdersTable
+      Policies:
+        - Version: "2012-10-17"
+          Statement:
+            - Effect: Allow
+              Action: dynamodb:GetItem
+              Resource: !GetAtt OrdersTable.Arn
+      Events:
+        Get:
+          Type: HttpApi
+          Properties: { ApiId: !Ref Api, Method: GET, Path: "/orders/{orderId}" }
+
+  CompleteOrder:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: handlers.complete_order.handler
+      Environment:
+        Variables:
+          ORDERS_TABLE: !Ref OrdersTable
+          ROBOTS_TABLE: !Ref RobotsTable
+      Policies:
+        - Version: "2012-10-17"
+          Statement:
+            - Effect: Allow
+              Action: [dynamodb:GetItem, dynamodb:UpdateItem]
+              Resource: !GetAtt OrdersTable.Arn
+            - Effect: Allow
+              Action: dynamodb:UpdateItem
+              Resource: !GetAtt RobotsTable.Arn
+      Events:
+        Post:
+          Type: HttpApi
+          Properties: { ApiId: !Ref Api, Method: POST, Path: "/orders/{orderId}/complete" }
+
+  PublishOrder:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: handlers.publish_order.handler
+      Role: !GetAtt PublishOrderRole.Arn
+      Environment:
+        Variables:
+          ORDER_QUEUE_URL: !Ref OrderQueue
+      Events:
+        NewOrders:
+          Type: DynamoDB
+          Properties:
+            Stream: !GetAtt OrdersTable.StreamArn
+            StartingPosition: TRIM_HORIZON
+            BatchSize: 25
+            FunctionResponseTypes: [ReportBatchItemFailures]
+            # Only new orders. Later changes, such as ASSIGNED, are ignored.
+            FilterCriteria:
+              Filters: [{ Pattern: '{"eventName": ["INSERT"]}' }]
+
+  AssignRobot:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: handlers.assign_robot.handler
+      Role: !GetAtt AssignRobotRole.Arn
+      Environment:
+        Variables:
+          ORDERS_TABLE: !Ref OrdersTable
+          ROBOTS_TABLE: !Ref RobotsTable
+          ORDER_QUEUE_URL: !Ref OrderQueue
+      Events:
+        QueuedOrders:
+          Type: SQS
+          Properties:
+            Queue: !GetAtt OrderQueue.Arn
+            BatchSize: 10
+            FunctionResponseTypes: [ReportBatchItemFailures]
+            ScalingConfig:
+              MaximumConcurrency: !Ref WorkerConcurrency
+
+  # SAM would give these two Lambdas access to every stream or queue in the account,
+  # so their roles are written out and limited to this project's own.
+  PublishOrderRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: publish-orders
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !GetAtt Logs.Arn
+              - Effect: Allow
+                Action:
+                  - dynamodb:DescribeStream
+                  - dynamodb:GetRecords
+                  - dynamodb:GetShardIterator
+                Resource: !GetAtt OrdersTable.StreamArn
+              - Effect: Allow
+                Action: dynamodb:ListStreams # AWS does not let this one be limited
+                Resource: "*"
+              - Effect: Allow
+                Action: sqs:SendMessage
+                Resource: !GetAtt OrderQueue.Arn
+
+  AssignRobotRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: assign-robots
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !GetAtt Logs.Arn
+              - Effect: Allow
+                Action:
+                  - sqs:ReceiveMessage
+                  - sqs:DeleteMessage
+                  - sqs:GetQueueAttributes
+                  - sqs:SendMessage
+                Resource: !GetAtt OrderQueue.Arn
+              - Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:UpdateItem]
+                Resource: !GetAtt OrdersTable.Arn
+              - Effect: Allow
+                Action: [dynamodb:Scan, dynamodb:UpdateItem]
+                Resource: !GetAtt RobotsTable.Arn
+
+  # ---------- Logs and alarms ----------
+  Logs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      RetentionInDays: 7
+
+  AlarmTopic:
+    Type: AWS::SNS::Topic
+    Condition: HasAlarmEmail
+    Properties:
+      Subscription: [{ Protocol: email, Endpoint: !Ref AlarmEmail }]
+
+  FailedOrdersAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: An order failed 3 times and is in the dead-letter queue
+      Namespace: AWS/SQS
+      MetricName: ApproximateNumberOfMessagesVisible
+      Dimensions: [{ Name: QueueName, Value: !GetAtt OrderDeadLetterQueue.QueueName }]
+      Statistic: Maximum
+      Period: 60
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: !If [HasAlarmEmail, [!Ref AlarmTopic], !Ref "AWS::NoValue"]
+
+  SlowQueueAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: An order has sat in the queue for more than 5 minutes
+      Namespace: AWS/SQS
+      MetricName: ApproximateAgeOfOldestMessage
+      Dimensions: [{ Name: QueueName, Value: !GetAtt OrderQueue.QueueName }]
+      Statistic: Maximum
+      Period: 60
+      EvaluationPeriods: 1
+      Threshold: 300
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: !If [HasAlarmEmail, [!Ref AlarmTopic], !Ref "AWS::NoValue"]
+
+  StreamBehindAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: Saved orders are not reaching the queue
+      Namespace: AWS/Lambda
+      MetricName: IteratorAge
+      Dimensions: [{ Name: FunctionName, Value: !Ref PublishOrder }]
+      Statistic: Maximum
+      Period: 60
+      EvaluationPeriods: 1
+      Threshold: 60000 # milliseconds
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: !If [HasAlarmEmail, [!Ref AlarmTopic], !Ref "AWS::NoValue"]
+
+  ApiErrorsAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: The API returned 5 or more server errors in a minute
+      Namespace: AWS/ApiGateway
+      MetricName: 5xx
+      Dimensions: [{ Name: ApiId, Value: !Ref Api }]
+      Statistic: Sum
+      Period: 60
+      EvaluationPeriods: 1
+      Threshold: 5
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: !If [HasAlarmEmail, [!Ref AlarmTopic], !Ref "AWS::NoValue"]
+
+Outputs:
+  ApiUrl: { Value: !GetAtt Api.ApiEndpoint }
+  ProductsTable: { Value: !Ref ProductsTable }
+  OrdersTable: { Value: !Ref OrdersTable }
+  RobotsTable: { Value: !Ref RobotsTable }
+  OrderQueueUrl: { Value: !Ref OrderQueue }
+  DeadLetterQueueUrl: { Value: !Ref OrderDeadLetterQueue }
