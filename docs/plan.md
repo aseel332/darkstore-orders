@@ -18,8 +18,7 @@ The robots are simulated: each one is a small program that behaves like a robot 
 
 | Part | State |
 |---|---|
-| Take an order, reserve stock, queue it, mark a robot as busy | Built and tested on a computer |
-| Running on AWS | Not yet |
+| Take an order, reserve stock, queue it, mark a robot as busy | Running on AWS (step 1) |
 | Store map, moving robots, recovery, operator view | Not yet |
 
 ## How it will work
