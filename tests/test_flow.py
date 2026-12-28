@@ -1,4 +1,4 @@
-"""The whole journey of one order. This passes once reserve_stock is written."""
+"""The whole journey of one order."""
 
 import json
 
@@ -13,11 +13,11 @@ def test_one_order_from_placed_to_completed(add_product, add_robot, stock_of, qu
     def place(key):
         return place_order.handler({"headers": {"idempotency-key": key}, "body": body}, None)
 
-    first = place("aseel-1")
+    first = place("first-buyer")
     order_id = json.loads(first["body"])["orderId"]
     assert first["statusCode"] == 201
-    assert place("aseel-1")["statusCode"] == 200  # sent twice: the same order comes back
-    assert place("someone-else")["statusCode"] == 409  # the last one is gone
+    assert place("first-buyer")["statusCode"] == 200  # sent twice: the same order comes back
+    assert place("second-buyer")["statusCode"] == 409  # the last one is gone
     assert stock_of("tea") == 0
 
     keys = {"Keys": {"orderId": {"S": order_id}}, "SequenceNumber": "1"}

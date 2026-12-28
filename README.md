@@ -4,7 +4,7 @@ An order system for a small grocery warehouse (a "darkstore"), built on AWS. A c
 
 The robots are database records, such as "robot 3, busy, order 118". No real or simulated robot moves. The 500 products are made up.
 
-**Status:** in progress. The stock reservation function is still to be written, and nothing is deployed yet.
+**Status:** built and tested on a computer. Not deployed to AWS yet.
 
 ## How an order moves
 
@@ -42,7 +42,8 @@ flowchart LR
 
 ## Choices worth knowing
 
-- **Why a queue?** Customers get an answer as soon as their stock is reserved. In a rush, orders wait in the queue instead of failing.
+- **Why a queue?** Customers get an answer as soon as their stock is reserved. In a rush, orders wait in the queue for a robot instead of failing.
+- **Why not queue the order first and take the stock later?** That is safe only with one worker, which is slow, because two workers could still sell the same last item. The customer would also have to wait to hear that something is sold out.
 - **Why Streams instead of sending to SQS from the API?** Saving and sending are two steps. A crash between them would leave a saved order that nobody picks. Now there is only one step to get right.
 - **Who can call the API?** Only someone signed in to this AWS account. A real shop would use customer logins.
 - **Permissions:** each Lambda can use only the tables and queues it needs. For example, the one that reads an order cannot change it.
@@ -67,7 +68,5 @@ The tests use fake AWS services on your computer, so they are free and need no a
 
 - `template.yaml`: everything AWS creates
 - `src/handlers/`: one file per Lambda
-- `src/store/`: the code they share
+- `src/store/`: the code they share. `reservation.py` is the part that stops overselling.
 - `scripts/seed.py`: loads the products and robots
-- `docs/exercise-reserve-stock.md`: the stock reservation exercise
-- `docs/aws-account-setup.md`: setting up the AWS account
