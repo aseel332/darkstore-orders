@@ -4,7 +4,7 @@ An order system for a small grocery warehouse (a "darkstore"), built on AWS. A c
 
 The robots are database records, such as "robot 3, busy, order 118". No real or simulated robot moves. The 500 products are made up.
 
-**Status:** built and tested on a computer. Not deployed to AWS yet.
+**Status:** the order system runs on AWS.
 
 **Next:** it is growing into a control system for a store full of simulated robots. See [the plan](docs/plan.md).
 
@@ -36,7 +36,7 @@ flowchart LR
 | Two people buy the last item | DynamoDB takes the stock only if there is enough, in one step |
 | One item in an order is sold out | The whole order is one transaction, so nothing else is taken |
 | The same order is sent twice | The key becomes the order ID, and an ID can be saved only once |
-| The order is saved but never queued | The API doesn't queue it. DynamoDB Streams reports every saved order, and a failed send is retried for up to 24 hours |
+| The order is saved but never queued | The API doesn't queue it. DynamoDB Streams reports every order that needs a robot, and a failed send is retried for up to 24 hours |
 | SQS delivers a message twice | A robot is assigned only if the order is still `PLACED` |
 | Two workers pick the same robot | A robot is taken only if it is still `IDLE` |
 | Every robot is busy | The order goes back in the queue for 10 seconds, up to 60 times |
@@ -66,9 +66,45 @@ python3.13 -m venv .venv
 
 The tests use fake AWS services on your computer, so they are free and need no account.
 
+## Put it on AWS
+
+You need an AWS account, the [AWS CLI](https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html), [AWS SAM](https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/install-sam-cli.html), and the test setup above. Sign in with `aws login`, which gives a temporary sign-in, so no access keys are needed.
+
+Build and deploy everything in `template.yaml`:
+
+```bash
+sam build && sam deploy
+```
+
+Load the products and 20 robots. Run this again at any time to reset them:
+
+```bash
+.venv/bin/python scripts/seed.py
+```
+
+Place an order:
+
+```bash
+.venv/bin/python scripts/order.py place assam-tea=2 baking-paper=1
+```
+
+Look it up, using the order ID from the answer:
+
+```bash
+.venv/bin/python scripts/order.py show ord-0123456789abcdef
+```
+
+### Delete it from AWS
+
+```bash
+sam delete
+```
+
+This removes the tables, with every order in them, and everything else in `template.yaml`. SAM also made a small storage bucket for the code, which it shares between projects. To remove that too, empty the bucket whose name starts with `aws-sam-cli-managed-default` on the S3 page, then delete the `aws-sam-cli-managed-default` stack on the CloudFormation page.
+
 ## Where things are
 
 - `template.yaml`: everything AWS creates
 - `src/handlers/`: one file per Lambda
 - `src/store/`: the code they share. `reservation.py` is the part that stops overselling.
-- `scripts/seed.py`: loads the products and robots
+- `scripts/`: load the products, and place or look up orders
