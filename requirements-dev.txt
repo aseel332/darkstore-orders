@@ -1,4 +1,4 @@
-boto3
+boto3[crt]
 moto[dynamodb,sqs]
 pytest
 cfn-lint
