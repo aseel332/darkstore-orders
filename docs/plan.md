@@ -18,7 +18,7 @@ The robots are simulated: each one is a small program that behaves like a robot 
 
 | Part | State |
 |---|---|
-| Take an order, reserve stock, queue it, mark a robot as busy | Running on AWS (step 1) |
+| Take an order, reserve stock, queue it, mark a robot as busy | Running on AWS (step 1), and [tested in a rush](results.md) (step 2) |
 | Store map, moving robots, recovery, operator view | Not yet |
 
 ## How it will work
@@ -188,7 +188,7 @@ If time runs short, cut in this order: extras, then step 6, then the size of the
 | Expected total | under $5 of the $100 credit |
 
 - New resources are listed, with their cost, before each deployment.
-- The account can run 10 Lambdas at once. If step 2 shows that this is too few, AWS can be asked to raise it.
+- The account can run 10 Lambdas at once. Step 2 showed that this is enough: 20 orders a second worked, and the busiest hour needs about 130 orders in total.
 - Robots run only during tests. A forgotten robot would keep sending messages, so the robot program stops by itself after a set time.
 
 ## Assumptions, and what is left out
