@@ -1,5 +1,10 @@
 # Test results
 
+- [The order system in a rush](#the-order-system-in-a-rush), measured on AWS
+- [Choosing a route](#choosing-a-route), measured on a computer
+
+# The order system in a rush
+
 Measured on December 27, 2026 against the system running on AWS in Oregon (`us-west-2`), from one computer outside AWS.
 
 **In short:** nothing was oversold, lost or given two robots at any speed. The system handled 40 orders a second for a minute without failing a customer, though an earlier run at that speed failed one. At 80 a second it turned many customers away.
@@ -76,4 +81,34 @@ To repeat it:
 
 ```bash
 .venv/bin/python scripts/outage_test.py --orders 20
+```
+
+# Choosing a route
+
+Measured on December 28, 2026 on a computer, without AWS: 5,000 made-up orders on the 3D store's floor plan.
+
+**In short:** always driving to the nearest shelf next cuts driving by 20.5%. The shortest possible route would save only 1.9 points more.
+
+| Which shelf comes next | Driving per order | Saved |
+|---|---|---|
+| As the customer listed them | 82.5 m | |
+| Nearest shelf next | 65.6 m | 20.5% |
+| Shortest possible route | 64.0 m | 22.4% |
+
+- **The robots use "nearest shelf next".** For 59% of orders it was already the shortest route.
+- **It isn't always good.** In the worst of the 5,000 orders it drove 21.6 m further than needed.
+- **Why not the shortest?** The number of routes explodes. An order of 5 shelves has 120 possible routes, and one of 12 has 479 million. There are smarter methods, such as the one this test uses, but they are harder to understand for a gain of 1.6 m.
+- **Planning is fast.** One route took 5.9 ms, and 95% took less than 10.3 ms. This was not measured on Lambda, which will be slower.
+- **Every shelf spot can be reached** from the packing area: all 1,907 of them, which covers all 500 products.
+
+## How it was measured
+
+- Orders have 4.7 different products on average, a figure from the 3D store's research. Popular products are ordered more often, but how well each one sells is made up.
+- Every drive starts and ends at the packing area. Robots move in four directions on squares of 20 cm, and other robots are not in the way.
+- The tests compare "shortest possible" with trying every route, for orders of up to 6 shelves.
+
+To repeat it, which takes about half a minute:
+
+```bash
+PYTHONPATH=src .venv/bin/python scripts/compare_routes.py --orders 5000
 ```

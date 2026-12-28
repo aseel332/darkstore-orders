@@ -19,7 +19,8 @@ The robots are simulated: each one is a small program that behaves like a robot 
 | Part | State |
 |---|---|
 | Take an order, reserve stock, queue it, mark a robot as busy | Running on AWS (step 1), and [tested in a rush](results.md) (step 2) |
-| Store map, moving robots, recovery, operator view | Not yet |
+| Store map and routes | Built and [measured](results.md#choosing-a-route) (step 3). Not used by the running system yet. |
+| Moving robots, recovery, operator view | Not yet |
 
 ## How it will work
 
@@ -100,7 +101,7 @@ About 2,600 simulated orders on the store's real floor plan, at 130 orders an ho
 - **Six robots are enough** for the busiest hour, at about 2.1 minutes per order.
 - **Every shelf can be reached** from the packing area.
 
-These come from a quick trial. Step 3 repeats them with the project's own code, and only those results will be quoted.
+These come from a quick trial. Step 3 repeated the route rules with the project's own code, so quote [those results](results.md#choosing-a-route) instead. Its distances are longer because its robots cannot cut corners diagonally.
 
 ## Steps
 
