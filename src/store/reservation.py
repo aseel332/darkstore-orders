@@ -1,25 +1,53 @@
-"""Reserve stock and save the order in one all-or-nothing step.
+"""Reserve stock and save the order in one all-or-nothing step."""
 
-THIS FILE IS ASEEL'S EXERCISE. Read docs/exercise-reserve-stock.md first, then run:
-
-    .venv/bin/pytest tests/test_reserve_stock.py
-"""
-
-from store.errors import DuplicateOrder, OutOfStock, StockBusy  # noqa: F401
+from store.errors import DuplicateOrder, OutOfStock, StockBusy
 
 
 def reserve_stock(client, products_table, orders_table, order):
-    """Take stock for every item in the order and save the order, or do nothing at all.
+    """Take stock for every item and save the order, or change nothing at all.
 
-    client          DynamoDB client that accepts plain Python values
-    products_table  table name; each product has "id" (the key) and "stock"
-    orders_table    table name; each order has "orderId" (the key)
-    order           {"orderId": "ord-1", "status": "PLACED",
-                     "items": [{"productId": "assam-tea", "quantity": 2, ...}], ...}
-
-    Returns None when it works. Otherwise raises:
-      DuplicateOrder            an order with this orderId is already saved
-      OutOfStock(product_ids)   those products do not have enough stock
-      StockBusy                 another order touched the same stock at the same moment
+    Raises DuplicateOrder if the order is already saved, OutOfStock if a product has too
+    little stock, and StockBusy if another order changed the same stock at that moment.
     """
-    raise NotImplementedError("Aseel writes this function")
+    save_order = {
+        "Put": {
+            "TableName": orders_table,
+            "Item": order,
+            "ConditionExpression": "attribute_not_exists(orderId)",
+        }
+    }
+    # DynamoDB checks and changes the stock in one step. Reading it first and writing it
+    # after would leave a gap where two orders could both see the last item.
+    take_stock = [
+        {
+            "Update": {
+                "TableName": products_table,
+                "Key": {"id": item["productId"]},
+                "UpdateExpression": "SET stock = stock - :quantity",
+                "ConditionExpression": "stock >= :quantity",
+                "ExpressionAttributeValues": {":quantity": item["quantity"]},
+            }
+        }
+        for item in order["items"]
+    ]
+    try:
+        client.transact_write_items(TransactItems=[save_order, *take_stock])
+    except client.exceptions.TransactionCanceledException as error:
+        # DynamoDB gives one reason per action, in the order we sent them.
+        order_reason, *stock_reasons = [
+            reason["Code"] for reason in error.response["CancellationReasons"]
+        ]
+        # Check this first. If an order that took the last item is sent again, both checks
+        # fail, and the customer should hear "already ordered", not "sold out".
+        if order_reason == "ConditionalCheckFailed":
+            raise DuplicateOrder(order["orderId"]) from error
+        sold_out = [
+            item["productId"]
+            for item, reason in zip(order["items"], stock_reasons, strict=True)
+            if reason == "ConditionalCheckFailed"
+        ]
+        if sold_out:
+            raise OutOfStock(sold_out) from error
+        if "TransactionConflict" in (order_reason, *stock_reasons):
+            raise StockBusy(order["orderId"]) from error
+        raise
