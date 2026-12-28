@@ -4,7 +4,7 @@ An order system for a small grocery warehouse (a "darkstore"), built on AWS. A c
 
 The robots are database records, such as "robot 3, busy, order 118". No real or simulated robot moves. The 500 products are made up.
 
-**Status:** the order system runs on AWS.
+**Status:** the order system runs on AWS. In tests of up to 80 orders a second, nothing was oversold, lost or given two robots. See [the results](docs/results.md).
 
 **Next:** it is growing into a control system for a store full of simulated robots. See [the plan](docs/plan.md).
 
@@ -94,6 +94,18 @@ Look it up, using the order ID from the answer:
 .venv/bin/python scripts/order.py show ord-0123456789abcdef
 ```
 
+### Test it in a rush
+
+This sends 20 orders a second for a minute, then checks that nothing was oversold or lost. It resets the stock and robots first.
+
+```bash
+.venv/bin/python scripts/load_test.py --rate 20 --seconds 60
+```
+
+### Recover failed orders
+
+If the failed-orders alarm goes off, find the reason in the logs and fix it. Then open the dead-letter queue on the SQS page of the AWS website and choose **Start DLQ redrive**. The orders go back to the normal queue and are tried again.
+
 ### Delete it from AWS
 
 ```bash
@@ -107,4 +119,5 @@ This removes the tables, with every order in them, and everything else in `templ
 - `template.yaml`: everything AWS creates
 - `src/handlers/`: one file per Lambda
 - `src/store/`: the code they share. `reservation.py` is the part that stops overselling.
-- `scripts/`: load the products, and place or look up orders
+- `scripts/`: load the products, place or look up orders, and test the system in a rush or an outage
+- `docs/`: the plan and the test results
