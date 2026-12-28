@@ -29,7 +29,7 @@ Root is the owner login that can do anything, so protect it and then stop using 
 
 1. Search for **IAM** → **Users** → **Create user**.
 2. Turn on console access and set a password.
-3. **Attach policies directly** → tick `AdministratorAccess` and `SignInLocalDevelopmentAccess`.
+3. **Attach policies directly** → tick only `AdministratorAccess`. It allows everything, including `aws login`, so no other policy is needed. A user can have at most 10 policies by default.
 4. Save the user's console sign-in link and add MFA to this user too.
 5. Sign out of root and use this user from now on.
 
