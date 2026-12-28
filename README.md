@@ -118,6 +118,6 @@ This removes the tables, with every order in them, and everything else in `templ
 
 - `template.yaml`: everything AWS creates
 - `src/handlers/`: one file per Lambda
-- `src/store/`: the code they share. `reservation.py` is the part that stops overselling.
-- `scripts/`: load the products, place or look up orders, and test the system in a rush or an outage
+- `src/store/`: the code they share. `reservation.py` is the part that stops overselling. `route.py` plans how a robot will drive, and `map.json` is the store's floor.
+- `scripts/`: load the products, place or look up orders, test the system in a rush or an outage, and compare routes. `export_map.mjs` makes the map from the 3D store, which is a separate project.
 - `docs/`: the plan and the test results
