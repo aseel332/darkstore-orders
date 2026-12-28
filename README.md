@@ -6,6 +6,8 @@ The robots are database records, such as "robot 3, busy, order 118". No real or 
 
 **Status:** built and tested on a computer. Not deployed to AWS yet.
 
+**Next:** it is growing into a control system for a store full of simulated robots. See [the plan](docs/plan.md).
+
 ## How an order moves
 
 ```mermaid
