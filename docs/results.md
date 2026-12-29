@@ -3,6 +3,7 @@
 - [The order system in a rush](#the-order-system-in-a-rush), measured on AWS
 - [Choosing a route](#choosing-a-route), measured on a computer
 - [Simulated robots](#simulated-robots), measured on AWS
+- [When robots fail](#when-robots-fail), measured on AWS
 
 # The order system in a rush
 
@@ -143,3 +144,53 @@ Robot messages now use the same 10 Lambdas as customers, so the rush was repeate
 | 200 people, 20 items | 20 | 0 | 744 | 9.89 s |
 
 Again, nothing was oversold or lost, and no order had two robots. The broken worker was tested again too, and all 20 orders were recovered. Over all these tests AWS handled 2,029 robot events with no failures.
+
+# When robots fail
+
+Measured on December 29, 2026 on AWS. In each test 10 robots, each its own program, failed at a random moment in the middle of an order, and 10 others were ready to take over. Each test ran twice, so there are 20 failures of each kind.
+
+**In short:** all 60 orders were completed by a second trip. Nothing that a failed robot said later changed an order.
+
+| What went wrong | Until another robot was picking the order | Middle of each test |
+|---|---|---|
+| The program was killed | 0.7 to 1.7 s | 0.9 and 1.1 s |
+| The program restarted and forgot its order | 1.2 to 2.1 s | 1.6 and 1.7 s |
+| The robot was stuck, but its connection stayed open | 32 to 87 s | 56 and 80 s |
+
+- **Why is a stuck robot so much slower?** Its connection looks healthy, so only silence gives it away. The watchdog waits for 30 seconds of silence and looks once a minute, which adds up to about 90 seconds at worst.
+- **A killed program is the easy case.** The computer closes its connection at once, so AWS knows immediately. A robot that loses its power or Wi-Fi just goes silent. That was not tested, and will take longer.
+- **Back from the dead:** the 20 stuck robots woke up after another robot had their order. They finished their old trip and said "delivered". All 20 messages were refused, and the robots were then free for new orders.
+- **Late goodbyes:** the 20 restarted programs were frozen first, so AWS noticed their old connections breaking only after the new ones were working. All 20 goodbyes were ignored, and no new robot was switched off.
+
+## An outage nobody planned
+
+During one test the computer that ran all the robots restarted. Every robot was gone at once.
+
+- AWS took back all 10 orders within the same second.
+- They waited for a robot, then moved to the dead-letter queue and set off the alarm.
+- Two hours later, new robots were started and the orders were sent back to the normal queue. All 10 were completed 22 seconds after that.
+
+**It also uncovered a bug.** Orders should have waited 10 minutes for a robot, but gave up after 3. The logs showed no error. The queue's own numbers did: it had handed out the messages, but the Lambda was never called. AWS stops a Lambda that triggers itself about 16 times in a row, and an order that waits for a robot goes round in just that way. Now each wait is longer than the last, which fits 10 minutes into 13 rounds.
+
+To check the fix, 3 orders were placed with no robots at all. Robots were started after 8 minutes, and all 3 orders were completed. They noticed the new robots after about 2 minutes, because their waits had become that long.
+
+## The rush again
+
+The Lambda that handles robot events now does more work, so the rush was repeated.
+
+| Orders a second, for a minute | Orders saved | Gave up | Requests turned away | 95% of customers waited less than |
+|---|---|---|---|---|
+| 20 | 647 | 0 | 0 | 0.17 s |
+| 40 | 1,156 | 0 | 2 | 0.17 s |
+
+Nothing was oversold or lost, and no order had two robots.
+
+## Who watches the watchdog?
+
+If the watchdog stops, stuck robots go unnoticed, so it has an alarm of its own. The first test of that alarm failed: the watchdog was stopped for 7 minutes, and the alarm stayed quiet. When numbers stop coming, CloudWatch goes by older ones for a while. Now a missing minute counts as 0. In the repeat test the alarm went off 4 minutes after the watchdog was stopped, and ended 2 minutes after it was back.
+
+To repeat the tests, use `crash`, `restart` or `stuck`. They take 1 to 5 minutes:
+
+```bash
+PYTHONPATH=src .venv/bin/python scripts/recovery_test.py crash
+```
