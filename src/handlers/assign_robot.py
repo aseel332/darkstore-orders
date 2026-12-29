@@ -1,4 +1,4 @@
-"""SQS worker: give each queued order one robot.
+"""SQS worker: give each queued order one robot and a route.
 
 SQS can deliver the same message twice, so running this twice must be harmless.
 """
@@ -38,7 +38,7 @@ def process(message):
         metrics.record("RepeatedMessages")
         return
     try:
-        robot_id = assign_robot(order["orderId"])
+        robot_id = assign_robot(order)
     except AlreadyAssigned:
         metrics.record("RepeatedMessages")
         return

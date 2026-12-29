@@ -66,7 +66,7 @@ def add_order():
     def add(order_id, status="PLACED", **extra):
         config.dynamodb().put_item(
             TableName="orders",
-            Item={"orderId": order_id, "status": status, "placedAt": 1, **extra},
+            Item={"orderId": order_id, "status": status, "placedAt": 1, "items": [], **extra},
         )
 
     return add

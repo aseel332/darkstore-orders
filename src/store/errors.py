@@ -25,5 +25,9 @@ class AlreadyAssigned(Exception):
     """This order already has a robot."""
 
 
+class RecordBusy(Exception):
+    """Something else changed the same order or robot at that moment. Safe to try again."""
+
+
 class NoRobotFree(Exception):
     """The order waited too long and every robot is still busy."""
