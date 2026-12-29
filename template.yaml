@@ -209,6 +209,9 @@ Resources:
             - Effect: Allow
               Action: dynamodb:UpdateItem
               Resource: [!GetAtt OrdersTable.Arn, !GetAtt RobotsTable.Arn]
+            - Effect: Allow
+              Action: dynamodb:GetItem
+              Resource: !GetAtt RobotsTable.Arn
       EventInvokeConfig:
         MaximumRetryAttempts: 2 # so 3 tries in all
         DestinationConfig:
@@ -221,6 +224,33 @@ Resources:
             # The robot's ID comes from the topic: store / 1 / robots / {id} / events
             Sql: SELECT *, topic(4) AS robotId FROM 'store/1/robots/+/events'
 
+  Watchdog:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: handlers.watchdog.handler
+      Environment:
+        Variables:
+          ORDERS_TABLE: !Ref OrdersTable
+          ROBOTS_TABLE: !Ref RobotsTable
+          POSITIONS_TABLE: !Ref PositionsTable
+      Policies:
+        - Version: "2012-10-17"
+          Statement:
+            - Effect: Allow
+              Action: dynamodb:Scan
+              Resource: [!GetAtt RobotsTable.Arn, !GetAtt PositionsTable.Arn]
+            - Effect: Allow
+              Action: dynamodb:UpdateItem
+              Resource: [!GetAtt OrdersTable.Arn, !GetAtt RobotsTable.Arn]
+      # No retries: the next run comes within a minute anyway.
+      EventInvokeConfig: { MaximumRetryAttempts: 0 }
+      Events:
+        EveryMinute:
+          Type: ScheduleV2
+          Properties:
+            ScheduleExpression: rate(1 minute)
+            RetryPolicy: { MaximumRetryAttempts: 0 }
+
   # ---------- Robot positions ----------
   # Every robot sends one each second, so they go straight into the table without a Lambda.
   PositionRule:
@@ -228,7 +258,7 @@ Resources:
     Properties:
       TopicRulePayload:
         AwsIotSqlVersion: "2016-03-23"
-        Sql: SELECT x, y, doing, orderId, topic(4) AS robotId, timestamp() AS at FROM 'store/1/robots/+/position'
+        Sql: SELECT x, y, doing, orderId, trip, topic(4) AS robotId, timestamp() AS at FROM 'store/1/robots/+/position'
         Actions:
           - DynamoDBv2:
               PutItem: { TableName: !Ref PositionsTable }
@@ -417,6 +447,27 @@ Resources:
       Threshold: 60000 # milliseconds
       ComparisonOperator: GreaterThanThreshold
       TreatMissingData: notBreaching
+      AlarmActions: !If [HasAlarmEmail, [!Ref AlarmTopic], !Ref "AWS::NoValue"]
+
+  WatchdogAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: The watchdog has not finished a check for 3 minutes, so stuck robots go unnoticed
+      Metrics:
+        - Id: checks
+          ReturnData: false
+          MetricStat:
+            Metric: { Namespace: DarkstoreOrders, MetricName: SilentRobots }
+            Stat: SampleCount
+            Period: 60
+        # Count a missing minute as 0. Otherwise the alarm goes by older numbers for a long time.
+        - Id: filled
+          Label: Finished checks
+          Expression: FILL(checks, 0)
+      EvaluationPeriods: 3
+      Threshold: 1
+      ComparisonOperator: LessThanThreshold
+      TreatMissingData: breaching
       AlarmActions: !If [HasAlarmEmail, [!Ref AlarmTopic], !Ref "AWS::NoValue"]
 
   ApiErrorsAlarm:

@@ -19,12 +19,18 @@ def aws(monkeypatch):
         "PRODUCTS_TABLE": "products",
         "ORDERS_TABLE": "orders",
         "ROBOTS_TABLE": "robots",
+        "POSITIONS_TABLE": "positions",
     }.items():
         monkeypatch.setenv(name, value)
     with mock_aws():
         config.dynamodb.cache_clear()
         config.sqs.cache_clear()
-        for table, key in [("products", "id"), ("orders", "orderId"), ("robots", "robotId")]:
+        for table, key in {
+            "products": "id",
+            "orders": "orderId",
+            "robots": "robotId",
+            "positions": "robotId",
+        }.items():
             config.dynamodb().create_table(
                 TableName=table,
                 BillingMode="PAY_PER_REQUEST",
@@ -56,7 +62,9 @@ def add_product():
 @pytest.fixture
 def add_robot():
     def add(robot_id, status="IDLE"):
-        config.dynamodb().put_item(TableName="robots", Item={"robotId": robot_id, "status": status})
+        config.dynamodb().put_item(
+            TableName="robots", Item={"robotId": robot_id, "status": status, "sessionId": 1}
+        )
 
     return add
 
