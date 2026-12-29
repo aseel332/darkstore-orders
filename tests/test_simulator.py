@@ -51,16 +51,37 @@ def make(link, time, **options):
     return Robot("robot-1", link, clock=time.clock, sleep=time.sleep, **options)
 
 
+def job(order_id, trip=1):
+    return {"orderId": order_id, "trip": trip, "stops": STOPS}
+
+
+def work(robot):
+    """Do every job that has arrived."""
+    while robot.do_next_job(wait=0):
+        pass
+
+
 def test_a_trip_takes_as_long_as_driving_and_picking(link, time):
     robot = make(link, time)
-    robot.do({"orderId": "ord-1", "stops": STOPS})
+    robot.receive(job("ord-1"))
+    work(robot)
     assert link.said() == [("accepted", "ord-1"), ("delivered", "ord-1")]
     assert time.now == pytest.approx(TRIP_SECONDS)
     assert robot.cell == store_map()["packing"]
 
 
+def test_every_message_about_an_order_names_the_trip(link, time):
+    robot = make(link, time)
+    robot.receive(job("ord-1", trip=4))
+    work(robot)
+    messages = [message for _, message in link.events + link.positions]
+    assert {(message["orderId"], message["trip"]) for message in messages} == {("ord-1", 4)}
+
+
 def test_reports_its_place_every_second(link, time):
-    make(link, time).do({"orderId": "ord-1", "stops": STOPS})
+    robot = make(link, time)
+    robot.receive(job("ord-1"))
+    work(robot)
     times = [when for when, _ in link.positions]
     gaps = [later - earlier for earlier, later in pairwise(times)]
     assert len(times) == pytest.approx(TRIP_SECONDS, abs=3)
@@ -74,24 +95,71 @@ def test_reports_its_place_every_second(link, time):
 
 
 def test_can_run_faster(link, time):
-    make(link, time, speed=10).do({"orderId": "ord-1", "stops": STOPS})
+    robot = make(link, time, speed=10)
+    robot.receive(job("ord-1"))
+    work(robot)
     assert time.now == pytest.approx(TRIP_SECONDS / 10)
 
 
 def test_the_same_job_twice_is_one_trip(link, time):
     robot = make(link, time)
     for order_id in ("ord-1", "ord-2", "ord-1"):
-        robot.receive({"orderId": order_id, "stops": STOPS})
-    while robot.do_next_job(wait=0):
-        pass
+        robot.receive(job(order_id))
+        work(robot)
     assert robot.delivered == 2
+
+
+def test_the_same_order_on_a_new_trip_is_a_new_job(link, time):
+    robot = make(link, time)
+    for trip in (1, 2):
+        robot.receive(job("ord-1", trip))
+        work(robot)
+    assert robot.delivered == 2
+
+
+def test_a_new_job_means_the_old_one_was_taken_away(link, time):
+    robot = make(link, time)
+    robot.receive(job("ord-1"))
+    report = robot.report
+
+    def report_and_get_another_job():
+        report()
+        if time.now > 10:
+            robot.receive(job("ord-2"))
+
+    robot.report = report_and_get_another_job
+    work(robot)
+    assert link.said() == [("accepted", "ord-1"), ("accepted", "ord-2"), ("delivered", "ord-2")]
+
+
+def test_says_hello_again_while_it_waits(link, time):
+    robot = make(link, time)
+    stopping = threading.Event()
+
+    def nothing_arrives(wait):
+        time.now += wait
+        if time.now > 70:
+            stopping.set()
+        return False
+
+    robot.do_next_job = nothing_arrives
+    robot.run(stopping)
+    hellos = [when for when, message in link.events if message["type"] == "online"]
+    assert hellos == pytest.approx([0, 30, 60], abs=0.5)
+
+
+def test_a_robot_that_reconnects_says_what_it_is_working_on(link, time):
+    robot = make(link, time)
+    robot.job = job("ord-1", trip=3)
+    robot.say_hello()
+    assert link.events == [(0, {"type": "online", "orderId": "ord-1", "trip": 3})]
 
 
 def test_finishes_its_order_before_it_leaves(link, time):
     robot = make(link, time)
     stopping = threading.Event()
     stopping.set()
-    robot.receive({"orderId": "ord-1", "stops": STOPS})  # arrives as the robot says goodbye
+    robot.receive(job("ord-1"))  # arrives as the robot says goodbye
     robot.jobs.get = lambda timeout, get=robot.jobs.get: get(timeout=0)
     robot.run(stopping)
     assert link.said() == [
