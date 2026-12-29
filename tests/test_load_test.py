@@ -29,7 +29,7 @@ def good_run():
         ],
         "stock_before": {"tea": 2, "milk": 5},
         "stock_after": {"tea": 0, "milk": 4},
-        "robots": [{"robotId": "robot-1", "status": "IDLE"}],
+        "robots": [{"robotId": "robot-1", "status": "OFFLINE"}],
         "assignments": 2,
     }
 

@@ -1,11 +1,11 @@
 """Break the worker on AWS while orders arrive, then fix it and recover every order.
 
-    .venv/bin/python scripts/outage_test.py --orders 20
+    PYTHONPATH=src .venv/bin/python scripts/outage_test.py --orders 20
 
 The worker loses the setting that tells it where the robots are, like after a bad update.
 Each order then fails 3 times and moves to the dead-letter queue, which sets off an alarm.
 The test puts the setting back and returns the orders to the normal queue.
-Takes about 11 minutes, mostly waiting for the alarm. The setting is put back even if the test stops early.
+Takes about 10 minutes, mostly waiting for the alarm. The setting is put back even if the test stops early.
 """
 
 import argparse
@@ -84,7 +84,7 @@ def main():
         accepted = {reply.order_id for reply in replies if reply.status in (200, 201)}
         say(f"Customers have {len(accepted)} orders, and none has a robot")
         wait_until(lambda: failed() >= len(accepted), "orders in the dead-letter queue")
-        say(f"{failed()} orders are in the dead-letter queue")
+        say("All of them are in the dead-letter queue")
         wait_until(lambda: alarm_state() == "ALARM", "the alarm")
         say("The alarm is on")
 

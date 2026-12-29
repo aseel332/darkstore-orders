@@ -1,10 +1,10 @@
 """Send a rush of orders to the system on AWS, then check that nothing went wrong.
 
-    .venv/bin/python scripts/load_test.py --rate 10 --seconds 60
-    .venv/bin/python scripts/load_test.py --buyers 200
+    PYTHONPATH=src .venv/bin/python scripts/load_test.py --rate 10 --seconds 60
+    PYTHONPATH=src .venv/bin/python scripts/load_test.py --buyers 200
 
 The first sends 10 orders a second for a minute. The second sends 200 orders at the same
-moment, all for one product. Both reset the stock and the robots before they start.
+moment, all for one product. Both reset the stock before they start. Stop the simulated robots first.
 """
 
 import argparse
@@ -19,9 +19,11 @@ from dataclasses import dataclass, field
 
 import boto3
 from boto3.dynamodb.conditions import Attr
+from botocore.config import Config
 
 import stack
 from seed import PRODUCTS, seed
+from store.topics import robot_topic
 
 ROBOTS = 20
 TRIP_SECONDS = 1  # much shorter than a real trip, so that a test does not take hours
@@ -87,36 +89,51 @@ def send_all(customers, rate):
 
 
 class PretendRobots:
-    """Finish each order a moment after a robot gets it, so that robots become free again."""
+    """Finish each order a moment after a robot gets it, so that robots become free again.
+
+    They report through IoT Core like the simulated robots, but skip the driving.
+    """
 
     def __init__(self, robots_table):
         self.table = robots_table
+        self.iot = boto3.client("iot-data", config=Config(max_pool_connections=ROBOTS))
         self.stopped = threading.Event()
         self.thread = threading.Thread(target=self.run)
 
     def __enter__(self):
+        self.all_say("online", then={"IDLE", "BUSY"})  # an order may already be waiting
         self.thread.start()
         return self
 
     def __exit__(self, *error):
         self.stopped.set()
         self.thread.join()
+        self.all_say("offline", then={"OFFLINE"})
+
+    def say(self, robot_id, **event):
+        self.iot.publish(topic=robot_topic(robot_id, "events"), qos=1, payload=json.dumps(event))
+
+    def all_say(self, event, then):
+        for number in range(1, ROBOTS + 1):
+            self.say(f"robot-{number}", type=event)
+        for _ in range(100):
+            if sum(robot["status"] in then for robot in read_all(self.table)) == ROBOTS:
+                return
+            time.sleep(0.2)
+        print(f"Not every robot is {event}")
 
     def run(self):
-        started = {}
+        started = set()
         with ThreadPoolExecutor(ROBOTS) as pool:
             while not self.stopped.wait(0.1):
-                robots = self.table.scan(ConsistentRead=True)["Items"]
-                busy = {robot["orderId"] for robot in robots if robot["status"] == "BUSY"}
-                for order_id in busy - started.keys():
-                    started[order_id] = pool.submit(self.finish, order_id)
+                for robot in read_all(self.table):
+                    if robot["status"] == "BUSY" and robot["orderId"] not in started:
+                        started.add(robot["orderId"])
+                        pool.submit(self.finish, robot["robotId"], robot["orderId"])
 
-    def finish(self, order_id):
+    def finish(self, robot_id, order_id):
         time.sleep(TRIP_SECONDS)
-        while not self.stopped.is_set():
-            if stack.call("POST", f"/orders/{order_id}/complete")[0] == 200:
-                return
-            time.sleep(random.uniform(0.1, 0.5))
+        self.say(robot_id, type="delivered", orderId=order_id)
 
 
 def find_problems(replies, orders, stock_before, stock_after, robots, assignments):
@@ -142,7 +159,7 @@ def find_problems(replies, orders, stock_before, stock_after, robots, assignment
             order["status"] != "COMPLETED" for order in orders
         ),
         "extra robot assignments": assignments - len(orders),
-        "robots still busy at the end": sum(robot["status"] != "IDLE" for robot in robots),
+        "robots still busy at the end": sum(robot["status"] == "BUSY" for robot in robots),
         "customers who gave up": len(customers - answered),
     }
 
@@ -184,7 +201,7 @@ def count_assignments(since_ms):
 
 
 class Run:
-    """One test on AWS. Resets the stock and the robots, then remembers where it started."""
+    """One test on AWS. Resets the stock and forgets the robots, then remembers where it started."""
 
     def __init__(self):
         dynamodb = boto3.resource("dynamodb")
@@ -192,7 +209,7 @@ class Run:
         self.products = dynamodb.Table(names["ProductsTable"])
         self.orders = dynamodb.Table(names["OrdersTable"])
         self.robots = dynamodb.Table(names["RobotsTable"])
-        seed(dynamodb, self.products.name, self.robots.name, ROBOTS)
+        seed(dynamodb, self.products.name, self.robots.name)
         self.stock_before = self.stock()
         self.product_ids = [product["id"] for product in json.loads(PRODUCTS.read_text())]
         # 5 seconds of slack, in case this computer's clock is ahead of the one on AWS.
