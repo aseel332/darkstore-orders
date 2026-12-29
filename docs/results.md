@@ -2,6 +2,7 @@
 
 - [The order system in a rush](#the-order-system-in-a-rush), measured on AWS
 - [Choosing a route](#choosing-a-route), measured on a computer
+- [Simulated robots](#simulated-robots), measured on AWS
 
 # The order system in a rush
 
@@ -72,15 +73,15 @@ That earlier run is not in the table, because the test then counted a customer w
 To repeat it:
 
 ```bash
-.venv/bin/python scripts/load_test.py --rate 20 --seconds 60
+PYTHONPATH=src .venv/bin/python scripts/load_test.py --rate 20 --seconds 60
 ```
 
 ```bash
-.venv/bin/python scripts/load_test.py --buyers 200
+PYTHONPATH=src .venv/bin/python scripts/load_test.py --buyers 200
 ```
 
 ```bash
-.venv/bin/python scripts/outage_test.py --orders 20
+PYTHONPATH=src .venv/bin/python scripts/outage_test.py --orders 20
 ```
 
 # Choosing a route
@@ -112,3 +113,33 @@ To repeat it, which takes about half a minute:
 ```bash
 PYTHONPATH=src .venv/bin/python scripts/compare_routes.py --orders 5000
 ```
+
+# Simulated robots
+
+Measured on December 29, 2026 on AWS, with 5 simulated robots connected from one computer.
+
+**In short:** orders go from `PLACED` to `COMPLETED` without help, and a trip takes as long as the map says it should.
+
+## Three orders at walking speed
+
+| Products | Driving | Expected trip | Measured trip | Placed to completed |
+|---|---|---|---|---|
+| 1 | 26.4 m | 54.4 s | 54.9 s | 57.3 s |
+| 2 | 50.4 m | 86.4 s | 87.3 s | 89.8 s |
+| 5 | 50.8 m | 110.8 s | 111.8 s | 112.4 s |
+
+- The expected trip is 1 metre a second, plus 8 seconds for each product and 20 seconds at packing. Those three numbers are assumptions.
+- The robot had its job at most 1.0 second after it was assigned.
+- Three orders show that it works. They are too few to say how long an average order takes. Step 7 of the plan measures that.
+
+## The rush again
+
+Robot messages now use the same 10 Lambdas as customers, so the rush was repeated. Pretend robots sent real events through IoT Core, but skipped the driving.
+
+| Test | Orders saved | Gave up | Requests turned away | 95% of customers waited less than |
+|---|---|---|---|---|
+| 20 orders a second for a minute | 633 | 0 | 0 | 0.13 s |
+| 40 orders a second for a minute | 1,156 | 0 | 9 | 0.13 s |
+| 200 people, 20 items | 20 | 0 | 744 | 9.89 s |
+
+Again, nothing was oversold or lost, and no order had two robots. The broken worker was tested again too, and all 20 orders were recovered. Over all these tests AWS handled 2,029 robot events with no failures.

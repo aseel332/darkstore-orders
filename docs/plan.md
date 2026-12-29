@@ -19,8 +19,9 @@ The robots are simulated: each one is a small program that behaves like a robot 
 | Part | State |
 |---|---|
 | Take an order, reserve stock, queue it, mark a robot as busy | Running on AWS (step 1), and [tested in a rush](results.md) (step 2) |
-| Store map and routes | Built and [measured](results.md#choosing-a-route) (step 3). Not used by the running system yet. |
-| Moving robots, recovery, operator view | Not yet |
+| Store map and routes | Built and [measured](results.md#choosing-a-route) (step 3) |
+| Simulated robots that take jobs and drive them | Running on AWS (step 4) |
+| Recovery when a robot fails, operator view | Not yet |
 
 ## How it will work
 

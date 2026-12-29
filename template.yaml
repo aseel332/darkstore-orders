@@ -1,6 +1,6 @@
 AWSTemplateFormatVersion: "2010-09-09"
 Transform: AWS::Serverless-2016-10-31
-Description: Darkstore orders - reserve stock, queue the order and assign a robot
+Description: Darkstore orders - reserve stock, assign a robot and follow it until the order is done
 
 Parameters:
   AlarmEmail:
@@ -52,6 +52,14 @@ Resources:
       AttributeDefinitions: [{ AttributeName: robotId, AttributeType: S }]
       KeySchema: [{ AttributeName: robotId, KeyType: HASH }]
 
+  # The last known place of each robot.
+  PositionsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions: [{ AttributeName: robotId, AttributeType: S }]
+      KeySchema: [{ AttributeName: robotId, KeyType: HASH }]
+
   # ---------- Queues ----------
   OrderQueue:
     Type: AWS::SQS::Queue
@@ -63,6 +71,12 @@ Resources:
         maxReceiveCount: 3
 
   OrderDeadLetterQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      MessageRetentionPeriod: 1209600 # 14 days
+
+  # Robot events are not orders, so they must never be moved to the order queue.
+  EventDeadLetterQueue:
     Type: AWS::SQS::Queue
     Properties:
       MessageRetentionPeriod: 1209600 # 14 days
@@ -121,28 +135,6 @@ Resources:
           Type: HttpApi
           Properties: { ApiId: !Ref Api, Method: GET, Path: "/orders/{orderId}" }
 
-  CompleteOrder:
-    Type: AWS::Serverless::Function
-    Properties:
-      Handler: handlers.complete_order.handler
-      Environment:
-        Variables:
-          ORDERS_TABLE: !Ref OrdersTable
-          ROBOTS_TABLE: !Ref RobotsTable
-      Policies:
-        - Version: "2012-10-17"
-          Statement:
-            - Effect: Allow
-              Action: [dynamodb:GetItem, dynamodb:UpdateItem]
-              Resource: !GetAtt OrdersTable.Arn
-            - Effect: Allow
-              Action: dynamodb:UpdateItem
-              Resource: !GetAtt RobotsTable.Arn
-      Events:
-        Post:
-          Type: HttpApi
-          Properties: { ApiId: !Ref Api, Method: POST, Path: "/orders/{orderId}/complete" }
-
   PublishOrder:
     Type: AWS::Serverless::Function
     Properties:
@@ -184,7 +176,85 @@ Resources:
             ScalingConfig:
               MaximumConcurrency: !Ref WorkerConcurrency
 
-  # SAM would give these two Lambdas access to every stream or queue in the account,
+  SendJob:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: handlers.send_job.handler
+      Role: !GetAtt SendJobRole.Arn
+      Events:
+        AssignedOrders:
+          Type: DynamoDB
+          Properties:
+            Stream: !GetAtt OrdersTable.StreamArn
+            StartingPosition: LATEST
+            BatchSize: 25
+            FunctionResponseTypes: [ReportBatchItemFailures]
+            # A job that cannot be sent must not hold up the others forever.
+            MaximumRecordAgeInSeconds: 60
+            FilterCriteria:
+              Filters:
+                - Pattern: '{"dynamodb": {"NewImage": {"status": {"S": ["ASSIGNED"]}}}}'
+
+  RobotEvent:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: handlers.robot_event.handler
+      Environment:
+        Variables:
+          ORDERS_TABLE: !Ref OrdersTable
+          ROBOTS_TABLE: !Ref RobotsTable
+      Policies:
+        - Version: "2012-10-17"
+          Statement:
+            - Effect: Allow
+              Action: dynamodb:UpdateItem
+              Resource: [!GetAtt OrdersTable.Arn, !GetAtt RobotsTable.Arn]
+      EventInvokeConfig:
+        MaximumRetryAttempts: 2 # so 3 tries in all
+        DestinationConfig:
+          OnFailure: { Type: SQS, Destination: !GetAtt EventDeadLetterQueue.Arn }
+      Events:
+        Said:
+          Type: IoTRule
+          Properties:
+            AwsIotSqlVersion: "2016-03-23"
+            # The robot's ID comes from the topic: store / 1 / robots / {id} / events
+            Sql: SELECT *, topic(4) AS robotId FROM 'store/1/robots/+/events'
+
+  # ---------- Robot positions ----------
+  # Every robot sends one each second, so they go straight into the table without a Lambda.
+  PositionRule:
+    Type: AWS::IoT::TopicRule
+    Properties:
+      TopicRulePayload:
+        AwsIotSqlVersion: "2016-03-23"
+        Sql: SELECT x, y, doing, orderId, topic(4) AS robotId, timestamp() AS at FROM 'store/1/robots/+/position'
+        Actions:
+          - DynamoDBv2:
+              PutItem: { TableName: !Ref PositionsTable }
+              RoleArn: !GetAtt PositionRole.Arn
+
+  PositionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: iot.amazonaws.com }
+            Action: sts:AssumeRole
+            Condition: { StringEquals: { aws:SourceAccount: !Ref AWS::AccountId } }
+      Policies:
+        - PolicyName: save-positions
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: dynamodb:PutItem
+                Resource: !GetAtt PositionsTable.Arn
+
+  # ---------- Roles ----------
+  # SAM would give these three Lambdas access to every stream or queue in the account,
   # so their roles are written out and limited to this project's own.
   PublishOrderRole:
     Type: AWS::IAM::Role
@@ -215,6 +285,36 @@ Resources:
               - Effect: Allow
                 Action: sqs:SendMessage
                 Resource: !GetAtt OrderQueue.Arn
+
+  SendJobRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: send-jobs
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !GetAtt Logs.Arn
+              - Effect: Allow
+                Action:
+                  - dynamodb:DescribeStream
+                  - dynamodb:GetRecords
+                  - dynamodb:GetShardIterator
+                Resource: !GetAtt OrdersTable.StreamArn
+              - Effect: Allow
+                Action: dynamodb:ListStreams # AWS does not let this one be limited
+                Resource: "*"
+              - Effect: Allow
+                Action: iot:Publish
+                Resource: !Sub arn:${AWS::Partition}:iot:${AWS::Region}:${AWS::AccountId}:topic/store/1/robots/*/jobs
 
   AssignRobotRole:
     Type: AWS::IAM::Role
@@ -274,6 +374,21 @@ Resources:
       TreatMissingData: notBreaching
       AlarmActions: !If [HasAlarmEmail, [!Ref AlarmTopic], !Ref "AWS::NoValue"]
 
+  FailedEventsAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: A robot event failed 3 times and is in its dead-letter queue
+      Namespace: AWS/SQS
+      MetricName: ApproximateNumberOfMessagesVisible
+      Dimensions: [{ Name: QueueName, Value: !GetAtt EventDeadLetterQueue.QueueName }]
+      Statistic: Maximum
+      Period: 60
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: !If [HasAlarmEmail, [!Ref AlarmTopic], !Ref "AWS::NoValue"]
+
   SlowQueueAlarm:
     Type: AWS::CloudWatch::Alarm
     Properties:
@@ -324,5 +439,7 @@ Outputs:
   ProductsTable: { Value: !Ref ProductsTable }
   OrdersTable: { Value: !Ref OrdersTable }
   RobotsTable: { Value: !Ref RobotsTable }
+  PositionsTable: { Value: !Ref PositionsTable }
   OrderQueueUrl: { Value: !Ref OrderQueue }
   DeadLetterQueueUrl: { Value: !Ref OrderDeadLetterQueue }
+  EventDeadLetterQueueUrl: { Value: !Ref EventDeadLetterQueue }

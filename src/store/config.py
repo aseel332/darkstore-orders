@@ -17,6 +17,11 @@ def sqs():
     return boto3.client("sqs")
 
 
+@cache
+def iot():
+    return boto3.client("iot-data")
+
+
 def products_table():
     return os.environ["PRODUCTS_TABLE"]
 
