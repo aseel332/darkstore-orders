@@ -34,5 +34,9 @@ def robots_table():
     return os.environ["ROBOTS_TABLE"]
 
 
+def positions_table():
+    return os.environ["POSITIONS_TABLE"]
+
+
 def queue_url():
     return os.environ["ORDER_QUEUE_URL"]

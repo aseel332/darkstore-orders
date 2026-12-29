@@ -21,7 +21,8 @@ The robots are simulated: each one is a small program that behaves like a robot 
 | Take an order, reserve stock, queue it, mark a robot as busy | Running on AWS (step 1), and [tested in a rush](results.md) (step 2) |
 | Store map and routes | Built and [measured](results.md#choosing-a-route) (step 3) |
 | Simulated robots that take jobs and drive them | Running on AWS (step 4) |
-| Recovery when a robot fails, operator view | Not yet |
+| Recovery when a robot fails | Running on AWS, and [measured](results.md#when-robots-fail) (step 5) |
+| Operator view | Not yet |
 
 ## How it will work
 
@@ -64,8 +65,8 @@ Whenever an order becomes `PLACED`, DynamoDB Streams puts it in the queue. A new
 | Topic | Direction | When | Content |
 |---|---|---|---|
 | `store/1/robots/{id}/jobs` | cloud to robot | an order is assigned | order, trip number, stops in order |
-| `store/1/robots/{id}/events` | robot to cloud | online, accepted, delivered, offline | robot, session, order, trip number |
-| `store/1/robots/{id}/position` | robot to cloud | every second | robot, x, y, what it is doing |
+| `store/1/robots/{id}/events` | robot to cloud | online, accepted, delivered, offline, and lost (sent by AWS) | session, order, trip number |
+| `store/1/robots/{id}/position` | robot to cloud | every second while it works | x, y, what it is doing, order, trip number |
 
 Positions go straight from IoT Core into DynamoDB without a Lambda. Twenty robots send 20 messages a second, and this account can run only 10 Lambdas at once.
 
@@ -84,7 +85,7 @@ Positions go straight from IoT Core into DynamoDB without a Lambda. Twenty robot
 | A robot reconnects, and its old goodbye arrives late | Every connection has a **session ID**. A goodbye from an old session is ignored. |
 | A robot event keeps failing | After 3 tries it goes to the dead-letter queue and an alarm goes off |
 
-A crash should be noticed within seconds. The watchdog runs once a minute, so a silent robot can take up to about 90 seconds to notice. Step 5 measures both.
+A killed program is noticed within a second. The watchdog runs once a minute, so a silent robot can take up to about 90 seconds to notice. Both are [measured](results.md#when-robots-fail).
 
 ## What was tested before planning
 
@@ -186,7 +187,7 @@ If time runs short, cut in this order: extras, then step 6, then the size of the
 |---|---|
 | Twenty robots driving for an hour | about $0.14 of credit |
 | 10,000 orders | about $0.25 of credit |
-| Sitting idle | about $0 |
+| Sitting idle | about $0 (the watchdog uses a cent or two a month) |
 | Expected total | under $5 of the $100 credit |
 
 - New resources are listed, with their cost, before each deployment.

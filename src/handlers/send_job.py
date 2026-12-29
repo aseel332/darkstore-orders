@@ -1,7 +1,7 @@
 """DynamoDB Streams to IoT Core: tell a robot about the order it was given.
 
 The filter in template.yaml lets through only orders whose status is ASSIGNED.
-A job can be sent twice, so robots ignore an order they already know.
+A job can be sent twice, so robots ignore a trip they already know.
 """
 
 import json
@@ -19,6 +19,7 @@ def handler(event, context):
             order = record["dynamodb"]["NewImage"]
             job = {
                 "orderId": order["orderId"]["S"],
+                "trip": int(order["trip"]["N"]),
                 "stops": [stop["S"] for stop in order["stops"]["L"]],
             }
             config.iot().publish(

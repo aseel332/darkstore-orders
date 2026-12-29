@@ -96,6 +96,7 @@ class PretendRobots:
 
     def __init__(self, robots_table):
         self.table = robots_table
+        self.session_id = int(time.time() * 1000)
         self.iot = boto3.client("iot-data", config=Config(max_pool_connections=ROBOTS))
         self.stopped = threading.Event()
         self.thread = threading.Thread(target=self.run)
@@ -111,7 +112,8 @@ class PretendRobots:
         self.all_say("offline", then={"OFFLINE"})
 
     def say(self, robot_id, **event):
-        self.iot.publish(topic=robot_topic(robot_id, "events"), qos=1, payload=json.dumps(event))
+        payload = json.dumps({**event, "sessionId": self.session_id})
+        self.iot.publish(topic=robot_topic(robot_id, "events"), qos=1, payload=payload)
 
     def all_say(self, event, then):
         for number in range(1, ROBOTS + 1):
@@ -127,13 +129,16 @@ class PretendRobots:
         with ThreadPoolExecutor(ROBOTS) as pool:
             while not self.stopped.wait(0.1):
                 for robot in read_all(self.table):
-                    if robot["status"] == "BUSY" and robot["orderId"] not in started:
-                        started.add(robot["orderId"])
-                        pool.submit(self.finish, robot["robotId"], robot["orderId"])
+                    if robot["status"] != "BUSY":
+                        continue
+                    trip = (robot["orderId"], int(robot["trip"]))
+                    if trip not in started:
+                        started.add(trip)
+                        pool.submit(self.finish, robot["robotId"], *trip)
 
-    def finish(self, robot_id, order_id):
+    def finish(self, robot_id, order_id, trip):
         time.sleep(TRIP_SECONDS)
-        self.say(robot_id, type="delivered", orderId=order_id)
+        self.say(robot_id, type="delivered", orderId=order_id, trip=trip)
 
 
 def find_problems(replies, orders, stock_before, stock_after, robots, assignments):

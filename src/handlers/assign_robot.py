@@ -11,8 +11,11 @@ from store.errors import AlreadyAssigned, NoRobotFree
 from store.orders import get_order, now_ms
 from store.robots import assign_robot
 
-WAIT_SECONDS = 10
-MAX_WAITS = 60
+# AWS stops a Lambda that triggers itself about 16 times in a row, which protects against
+# runaway costs. Longer and longer waits give an order 10 minutes in fewer rounds than that.
+FIRST_WAIT_SECONDS = 10
+WAITS_BEFORE_DOUBLING = 3
+MAX_WAITS = 13
 
 log = logging.getLogger()
 
@@ -46,19 +49,22 @@ def process(message):
         wait_for_robot(message)
         return
     metrics.record("RobotsAssigned")
-    metrics.record("TimeToAssign", now_ms() - int(order["placedAt"]), "Milliseconds")
+    # An order whose robot failed starts waiting again from that moment.
+    waiting_since = int(order.get("releasedAt", order["placedAt"]))
+    metrics.record("TimeToAssign", now_ms() - waiting_since, "Milliseconds")
 
 
 def wait_for_robot(message):
-    """Busy robots are normal, not an error, so queue the order again with a short delay.
-
-    The limit stops an order from going round forever and using up AWS credits.
-    """
-    waits = message.get("waits", 0) + 1
-    if waits > MAX_WAITS:
+    """Busy robots are normal, not an error, so queue the order again with a delay."""
+    waits = message.get("waits", 0)
+    if waits >= MAX_WAITS:
         raise NoRobotFree(message["orderId"])
     config.sqs().send_message(
         QueueUrl=config.queue_url(),
-        MessageBody=json.dumps({"orderId": message["orderId"], "waits": waits}),
-        DelaySeconds=WAIT_SECONDS,
+        MessageBody=json.dumps({"orderId": message["orderId"], "waits": waits + 1}),
+        DelaySeconds=seconds_to_wait(waits),
     )
+
+
+def seconds_to_wait(waits):
+    return FIRST_WAIT_SECONDS * 2 ** (waits // WAITS_BEFORE_DOUBLING)

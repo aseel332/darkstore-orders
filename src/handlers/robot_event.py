@@ -28,13 +28,17 @@ def apply(event):
     robot_id = event["robotId"]
     match event["type"]:
         case "online":
-            return robots.go_online(robot_id)
+            return robots.go_online(
+                robot_id, event["sessionId"], event.get("orderId"), event.get("trip")
+            )
         case "offline":
-            return robots.go_offline(robot_id)
+            return robots.go_offline(robot_id, event["sessionId"])
+        case "lost":
+            return robots.lose_robot(robot_id, event["sessionId"])
         case "accepted":
-            return robots.accept_order(event["orderId"], robot_id)
+            return robots.accept_order(event["orderId"], robot_id, event["trip"])
         case "delivered":
-            return robots.deliver_order(event["orderId"], robot_id)
+            return robots.deliver_order(event["orderId"], robot_id, event["trip"])
         case unknown:
             raise ValueError(f"Unknown event: {unknown}")
 
